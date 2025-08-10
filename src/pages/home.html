@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en" x-data="app">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Simple Cloud Storage</title>
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css"
+    />
+    <script
+      defer
+      src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"
+    ></script>
+    <script>
+      document.addEventListener("alpine:init", () => {
+        Alpine.data("app", () => ({
+          user: null,
+          initializing: true,
+          categories: ["Public"],
+
+          init() {
+            this.fetchUser();
+          },
+          async fetchUser() {
+            this.initializing = true;
+            const response = await fetch("api/user", {
+              headers: { Authorization: localStorage.getItem("Token") },
+            });
+            this.user = response.ok ? await response.json() : null;
+            this.initializing = false;
+
+            this.updateCategoriesFromFiles();
+          },
+
+          updateCategoriesFromFiles() {
+            if (!this.user) return;
+            const fileCategories = this.user.files
+              .map((file) => file.class)
+              .filter(Boolean);
+            this.categories = [
+              ...new Set([...this.categories, ...fileCategories]),
+            ];
+          },
+
+          // classify model
+          classifyTarget: null,
+        }));
+
+        Alpine.data("files", () => ({
+          selects: [],
+          submitting: false,
+
+          async uploadFiles(event) {
+            this.submitting = true;
+            try {
+              const formData = new FormData(event.target);
+              const response = await fetch("api/upload", {
+                method: "POST",
+                headers: { Authorization: localStorage.getItem("Token") },
+                body: formData,
+              });
+              if (response.ok) {
+                await this.fetchUser();
+                event.target.reset();
+                this.selects = [];
+              }
+            } finally {
+              this.submitting = false;
+            }
+          },
+
+          async downloadFile(fileId) {
+            const response = await fetch(
+              `api/download/${this.user.id}/${fileId}`,
+              {
+                headers: { Authorization: localStorage.getItem("Token") },
+              },
+            );
+            if (response.ok) {
+              const blob = await response.blob();
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = this.user.files.find((f) => f.id === fileId).name;
+              a.click();
+              URL.revokeObjectURL(url);
+            }
+          },
+
+          async classifyFile(fileId) {
+            this.classifyTarget = fileId;
+          },
+
+          async deleteFile(fileId) {
+            const response = await fetch(`api/delete/${fileId}`, {
+              method: "DELETE",
+              headers: { Authorization: localStorage.getItem("Token") },
+            });
+            if (response.ok) {
+              await this.fetchUser();
+            }
+          },
+
+          getTimeAgo(time) {
+            const [abs, past] = [Math.abs(time), time > 0];
+            const f = (t, name) => {
+              const v = Math.floor(abs / t);
+              return `${v} ${name}${v === 1 ? "" : "s"} ${past ? "from now" : "ago"}`;
+            };
+            if (abs < 180) return past ? "Soon" : "Just now";
+            if (abs < 3600) return f(60, "minute");
+            if (abs < 86400) return f(3600, "hour");
+            if (abs < 604800) return f(86400, "day");
+            if (abs < 2592000) return f(604800, "week");
+            if (abs < 31536000) return f(2592000, "month");
+            return f(31536000, "year");
+          },
+        }));
+
+        Alpine.data("classifyModel", () => ({
+          classify: "",
+          async classifyFile(classify) {
+            const response = await fetch(
+              `api/classify/${this.classifyTarget}`,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: localStorage.getItem("Token"),
+                },
+                body: JSON.stringify(classify),
+              },
+            );
+            if (response.ok) {
+              await this.fetchUser();
+            }
+            this.classifyTarget = null;
+          },
+        }));
+
+        Alpine.data("auth", () => ({
+          username: "",
+          password: "",
+          logging: false,
+
+          async login() {
+            this.logging = true;
+            try {
+              const response = await fetch("api/auth", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify([this.username, this.password]),
+              });
+              if (response.ok) {
+                localStorage.setItem("Token", await response.json());
+                await this.fetchUser();
+              }
+            } finally {
+              this.logging = false;
+            }
+          },
+        }));
+      });
+    </script>
+  </head>
+  <body>
+    <main class="container">
+      <article x-show="initializing && !user" aria-busy="true"></article>
+
+      <template x-if="!initializing && !user">
+        <article x-data="auth">
+          <h1>Login</h1>
+          <form @submit.prevent="login">
+            <label>
+              Username
+              <input type="text" x-model="username" required />
+            </label>
+            <label>
+              Password
+              <input type="password" x-model="password" required />
+            </label>
+            <button type="submit" :aria-busy="logging">Login</button>
+          </form>
+        </article>
+      </template>
+
+      <template x-if="!initializing && user">
+        <div x-data="files">
+          <h1>@<span x-text="user.id"></span></h1>
+
+          <form
+            @submit.prevent="uploadFiles($event)"
+            enctype="multipart/form-data"
+            @change="selects = Array.from($event.target.files)"
+          >
+            <input type="file" name="file" multiple required />
+            <button type="submit" :aria-busy="submitting">Upload</button>
+          </form>
+
+          <template x-if="user.files.length > 0">
+            <div class="overflow-auto">
+              <table>
+                <tbody>
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Category</th>
+                      <th>Uploaded</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <template x-for="file in user.files" :key="file.id">
+                    <tr>
+                      <td x-text="file.name"></td>
+                      <td x-text="file.class"></td>
+                      <td x-text="getTimeAgo(file.time)"></td>
+                      <td>
+                        <a @click="downloadFile(file.id)">Download</a>
+                        <a @click="classifyFile(file.id)">Classify</a>
+                        <a @click="deleteFile(file.id)">Delete</a>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </template>
+          <template x-if="user.files.length === 0">
+            <p>No files uploaded yet.</p>
+          </template>
+        </div>
+      </template>
+    </main>
+
+    <template x-if="classifyTarget">
+      <dialog x-data="classifyModel" open>
+        <article>
+          <h2>Specify file category</h2>
+          <template x-for="category in categories">
+            <p><a x-text="category" @click="classifyFile(category)"></a></p>
+          </template>
+          <label>
+            Enter new category
+            <input type="text" x-model="classify" placeholder="No category" />
+          </label>
+          <footer>
+            <button class="secondary" @click="classifyTarget = null">
+              Cancel
+            </button>
+            <button @click="classifyFile(classify)">Confirm</button>
+          </footer>
+        </article>
+      </dialog>
+    </template>
+  </body>
+</html>
